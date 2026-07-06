@@ -1,0 +1,117 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions for common verification
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function getUserRole() {
+      return getUserData().role;
+    }
+
+    function isUserActive() {
+      return getUserData().isActive == true;
+    }
+
+    // Helper roles checking
+    function isAdmin() {
+      return isAuthenticated() && getUserRole() == 'Administrateur' && isUserActive();
+    }
+
+    function isSuperviseur() {
+      return isAuthenticated() && (getUserRole() == 'Superviseur' || getUserRole() == 'Administrateur') && isUserActive();
+    }
+
+    function isAgent() {
+      return isAuthenticated() && (getUserRole() == 'Agent' || getUserRole() == 'Superviseur' || getUserRole() == 'Administrateur') && isUserActive();
+    }
+
+    // -----------------------------------------------------------------
+    // 1. USERS COLLECTION
+    // Profiles of public sector users / government employees
+    // -----------------------------------------------------------------
+    match /users/{uid} {
+      // Admins can manage all accounts. Supervisors can view profiles.
+      // Users can read their own profile.
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isSuperviseur());
+      allow create, update: if isAdmin();
+      allow delete: if false; // Profiles are deactivated (isActive = false), never deleted for audit trails
+    }
+
+    // -----------------------------------------------------------------
+    // 2. CITIZENS COLLECTION (RAVEC Civil Registry Records)
+    // Optimized for large scale (>500k+ records). Highly indexed.
+    // -----------------------------------------------------------------
+    match /citizens/{citizenId} {
+      // Agents can read and write/register citizens.
+      allow read: if isAgent();
+      
+      // Allow authorized agent creation
+      allow create: if isAgent() 
+        && request.resource.data.idNumber != null 
+        && request.resource.data.fullName != null;
+        
+      // SECURE CITIZEN PORTAL PUBLIC ACCESS:
+      // Allow public citizens to self-register unauthenticated or authenticated.
+      // Must enforce state 'En attente' (Pending) and prevent pre-validating themselves.
+      allow create: if !isAuthenticated() 
+        && request.resource.data.status == 'En attente'
+        && request.resource.data.idNumber != null 
+        && request.resource.data.fullName != null;
+
+      // Allow a public citizen to view their record if they know the citizen ID
+      allow get: if !isAuthenticated() && resource.data.status == 'En attente';
+
+      // Allow supervisor review and approval/validation
+      allow update: if isSuperviseur(); 
+      
+      // SECURE CITIZEN PORTAL PUBLIC UPDATE:
+      // Allow citizens to update their own record ONLY if the existing state is 'En attente'
+      // and they are not trying to self-approve/self-validate (new state must remain 'En attente')
+      allow update: if !isAuthenticated()
+        && resource.data.status == 'En attente'
+        && request.resource.data.status == 'En attente';
+
+      // Hard deletes restricted solely to Top System Admins
+      allow delete: if isAdmin(); 
+    }
+
+    // -----------------------------------------------------------------
+    // 3. SESSIONS COLLECTION
+    // Active session tracking for device revoke flow
+    // -----------------------------------------------------------------
+    match /sessions/{sessionId} {
+      // Users can manage their own active session logs
+      allow read, write: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+      // Admins can query and revoke any session
+      allow read, update, delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------
+    // 4. REPORTS COLLECTION
+    // Supervision reports and regional audit records
+    // -----------------------------------------------------------------
+    match /reports/{reportId} {
+      // Agents can submit reports
+      allow create: if isAgent() && request.resource.data.agentId == request.auth.uid;
+      // Superviseurs can read, approve (update status)
+      allow read: if isSuperviseur() || (isAuthenticated() && resource.data.agentId == request.auth.uid);
+      allow update: if isSuperviseur() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedBy', 'approvedAt']);
+      allow delete: if isAdmin();
+    }
+
+    // -----------------------------------------------------------------
+    // 5. FCM TOKENS COLLECTION
+    // Devices tokens for mobile push notifications
+    // -----------------------------------------------------------------
+    match /fcm_tokens/{tokenId} {
+      allow read, write: if isAuthenticated() && (resource == null || resource.data.userId == request.auth.uid);
+    }
+  }
+}

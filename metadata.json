@@ -1,0 +1,6 @@
+{
+  "name": "ADM (Action-Developpement-Modeste)",
+  "description": "Application gouvernementale officielle de recensement et d'enrôlement de la population pour la Côte d'Ivoire.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
